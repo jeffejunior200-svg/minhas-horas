@@ -49,7 +49,9 @@ dialog::backdrop{background:#0008}
  <div class="row"><div><label>De</label><input type="date" id="from"></div><div><label>Até</label><input type="date" id="to"></div></div>
  <label>Cliente / projeto</label><select id="rproj"></select>
  <div class="card c" style="margin-top:16px"><div class="mut">Total de horas</div><div class="big" id="rh"></div>
- <div class="mut" style="margin-top:12px">A receber</div><div class="big" id="rv"></div></div>
+ <div class="mut" style="margin-top:12px">Dias trabalhados</div><div class="big" id="rd"></div>
+ <div class="mut" style="margin-top:12px">Valor bruto recebido</div><div class="big" id="rv"></div>
+ <div class="mut" style="margin-top:12px">Média por hora</div><div class="big" id="ra"></div></div>
  <div class="card" id="rlist"></div>
  <div class="row"><button id="pdf">Exportar PDF</button><button id="xlsx">Exportar Excel</button></div>
 </section>
@@ -68,7 +70,8 @@ dialog::backdrop{background:#0008}
 </dialog>
 <dialog id="dp"><b>Cliente / projeto</b>
  <label>Nome</label><input id="pname">
- <label>Valor por hora (R$)</label><input id="prate" inputmode="decimal" placeholder="50,00">
+ <label>Contagem</label><select id="pmode"><option value="h">Por horas</option><option value="d">Por dias (diária)</option></select>
+ <label id="pratel">Valor por hora (R$)</label><input id="prate" inputmode="decimal" placeholder="50,00">
  <button id="psave">Salvar</button><button class="sec" id="pdel">Excluir</button><button class="sec" data-x>Cancelar</button>
 </dialog>
 <div id="print"></div>
@@ -85,7 +88,16 @@ const dur=ms=>{const m=Math.round(ms/6e4);return Math.floor(m/60)+'h '+p2(m%60)+
 const money=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const P=id=>db.projects.find(p=>p.id==id)||{name:'?',rate:0};
-const val=e=>Math.round((e.end-e.start)/6e4)/60*e.rate;
+// por hora: horas x valor. por dia: a diária entra uma vez por projeto e data.
+let V=new Map();
+function calc(l){V=new Map();const seen=new Set();for(const e of l){
+ if(e.mode=='d'){const k=e.p+'|'+day(e.start);V.set(e,seen.has(k)?0:e.rate);seen.add(k)}
+ else V.set(e,Math.round((e.end-e.start)/6e4)/60*e.rate)}}
+const val=e=>V.get(e)||0;
+const ndays=l=>new Set(l.map(e=>day(e.start))).size;
+const dias=n=>n+(n==1?' dia':' dias');
+const hrs=l=>l.reduce((a,e)=>a+e.end-e.start,0);
+const media=l=>{const h=hrs(l)/36e5;return h?money(l.reduce((a,e)=>a+val(e),0)/h)+'/h':'—'};
 const min=t=>Math.floor(t/6e4)*6e4;
 function filtered(){return db.entries.filter(e=>day(e.start)>=$('#from').value&&day(e.start)<=$('#to').value&&($('#rproj').value==''||e.p==$('#rproj').value)).sort((a,b)=>a.start-b.start)}
 function render(){
@@ -97,11 +109,12 @@ function render(){
  $('#since').textContent=db.run?'Desde '+br(day(db.run.start))+' às '+hm(db.run.start):'\u00a0';
  const es=[...db.entries].sort((a,b)=>b.start-a.start);
  $('#list').innerHTML=es.map(e=>`<div class="it" data-e="${e.id}"><div>${br(day(e.start))} · ${esc(P(e.p).name)}<div class="mut">${hm(e.start)} – ${hm(e.end)}${e.note?' · '+esc(e.note):''}</div></div><b>${dur(e.end-e.start)}</b></div>`).join('')||'<div class="mut c">Nenhum registro ainda</div>';
- $('#plist').innerHTML=db.projects.map(p=>`<div class="it" data-p="${p.id}"><div>${esc(p.name)}</div><b>${money(p.rate)}/h</b></div>`).join('');
- const f=filtered();
- $('#rh').textContent=dur(f.reduce((a,e)=>a+e.end-e.start,0));
+ $('#plist').innerHTML=db.projects.map(p=>`<div class="it" data-p="${p.id}"><div>${esc(p.name)}</div><b>${money(p.rate)}${p.mode=='d'?'/dia':'/h'}</b></div>`).join('');
+ const f=filtered();calc(f);
+ $('#rh').textContent=dur(hrs(f));$('#rd').textContent=dias(ndays(f));$('#ra').textContent=media(f);
  $('#rv').textContent=money(f.reduce((a,e)=>a+val(e),0));
- $('#rlist').innerHTML=f.map(e=>`<div class="it"><div>${br(day(e.start))} · ${esc(P(e.p).name)}<div class="mut">${hm(e.start)} – ${hm(e.end)}</div></div><div><b>${dur(e.end-e.start)}</b><div class="mut">${money(val(e))}</div></div></div>`).join('')||'<div class="mut c">Sem registros no período</div>';
+ const g={};for(const e of f)(g[day(e.start)]??=[]).push(e);
+ $('#rlist').innerHTML=Object.entries(g).map(([d,l])=>`<div class="it"><div>${br(d)}${l.map(e=>`<div class="mut">${hm(e.start)} – ${hm(e.end)} · ${esc(P(e.p).name)}</div>`).join('')}</div><div><b>${dur(hrs(l))}</b><div class="mut">${money(l.reduce((a,e)=>a+val(e),0))}</div></div></div>`).join('')||'<div class="mut c">Sem registros no período</div>';
  tick();
 }
 function tick(){
@@ -114,7 +127,7 @@ function tick(){
 setInterval(tick,1000);
 $('#punch').onclick=()=>{
  if(!db.run)db.run={start:min(Date.now()),p:+$('#pproj').value};
- else{const end=min(Date.now());if(end>db.run.start)db.entries.push({id:Date.now(),...db.run,end,rate:P(db.run.p).rate,note:''});db.run=null}
+ else{const end=min(Date.now());if(end>db.run.start)db.entries.push({id:Date.now(),...db.run,end,rate:P(db.run.p).rate,mode:P(db.run.p).mode||'h',note:''});db.run=null}
  save()};
 $$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('on',x==b));$$('section').forEach(x=>x.classList.toggle('on',x.id=='s-'+b.dataset.s))});
 $$('[data-x]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
@@ -126,20 +139,22 @@ $('#list').onclick=ev=>{const d=ev.target.closest('[data-e]');if(d)openE(db.entr
 $('#esave').onclick=()=>{
  const start=new Date($('#estart').value).getTime(),end=new Date($('#eend').value).getTime(),p=+$('#eproj').value;
  if(!(end>start))return alert('A saída precisa ser depois da entrada.');
- const x={p,start,end,note:$('#enote').value.trim(),rate:ed&&ed.p==p?ed.rate:P(p).rate};
+ const x={p,start,end,note:$('#enote').value.trim(),rate:ed&&ed.p==p?ed.rate:P(p).rate,mode:ed&&ed.p==p?ed.mode||'h':P(p).mode||'h'};
  if(ed)Object.assign(ed,x);else db.entries.push({id:Date.now(),...x});
  $('#de').close();save()};
 $('#edel').onclick=()=>{if(confirm('Excluir este registro?')){db.entries=db.entries.filter(e=>e!=ed);$('#de').close();save()}};
-function openP(p){pe=p;$('#pname').value=p?p.name:'';$('#prate').value=p?String(p.rate).replace('.',','):'';$('#pdel').hidden=!p;$('#dp').showModal()}
+function openP(p){pe=p;$('#pname').value=p?p.name:'';$('#prate').value=p?String(p.rate).replace('.',','):'';$('#pmode').value=p&&p.mode||'h';label();$('#pdel').hidden=!p;$('#dp').showModal()}
+function label(){$('#pratel').textContent=$('#pmode').value=='d'?'Valor por dia / diária (R$)':'Valor por hora (R$)'}
+$('#pmode').onchange=label;
 $('#padd').onclick=()=>openP(null);
 $('#plist').onclick=ev=>{const d=ev.target.closest('[data-p]');if(d)openP(P(d.dataset.p))};
 $('#psave').onclick=()=>{
  let t=$('#prate').value.trim()||'0';if(t.includes(','))t=t.replace(/\./g,'').replace(',','.');
- const name=$('#pname').value.trim(),rate=Number(t);
+ const name=$('#pname').value.trim(),rate=Number(t),mode=$('#pmode').value;
  if(!name)return alert('Digite um nome.');
  if(!(rate>=0))return alert('Valor por hora inválido.');
- if(pe){if(pe.rate!=rate&&db.entries.some(e=>e.p==pe.id)&&confirm('Aplicar o novo valor também aos registros já feitos?\n\nCancelar = vale só para os próximos.'))db.entries.forEach(e=>{if(e.p==pe.id)e.rate=rate});Object.assign(pe,{name,rate})}
- else db.projects.push({id:Date.now(),name,rate});
+ if(pe){if((pe.rate!=rate||(pe.mode||'h')!=mode)&&db.entries.some(e=>e.p==pe.id)&&confirm('Aplicar o novo valor e tipo de contagem também aos registros já feitos?\n\nCancelar = vale só para os próximos.'))db.entries.forEach(e=>{if(e.p==pe.id){e.rate=rate;e.mode=mode}});Object.assign(pe,{name,rate,mode})}
+ else db.projects.push({id:Date.now(),name,rate,mode});
  $('#dp').close();save()};
 $('#pdel').onclick=()=>{
  if(db.projects.length<2)return alert('É preciso ter pelo menos um projeto.');
@@ -151,11 +166,11 @@ function period(k){const a=new Date(),b=new Date();
  $('#from').value=day(a);$('#to').value=day(b);render()}
 $$('.per').forEach(b=>b.onclick=()=>period(b.dataset.p));
 ['from','to','rproj'].forEach(i=>$('#'+i).onchange=render);
-function rows(){return filtered().map(e=>[br(day(e.start)),P(e.p).name,hm(e.start),br(day(e.end))+' '+hm(e.end),Math.round((e.end-e.start)/6e4)/60,e.rate,val(e),e.note])}
-const H=['Data','Cliente / projeto','Entrada','Saída','Horas','R$/hora','Valor (R$)','Observação'];
+function rows(){const f=filtered();calc(f);return f.map(e=>[br(day(e.start)),P(e.p).name,hm(e.start),br(day(e.end))+' '+hm(e.end),Math.round((e.end-e.start)/6e4)/60,e.rate,val(e),e.note,e.mode=='d'?'Diária':'Hora'])}
+const H=['Data','Cliente / projeto','Entrada','Saída','Horas','Taxa (R$)','Valor (R$)','Observação','Contagem'];
 $('#pdf').onclick=()=>{
  const r=rows();if(!r.length)return alert('Não há registros no período.');
- $('#print').innerHTML=`<h2>Horas trabalhadas</h2><p>${br($('#from').value)} a ${br($('#to').value)}</p><table><tr>${H.map(h=>`<th>${h}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map((c,i)=>`<td>${i==4?dur(c*36e5):i==5||i==6?money(c):esc(c)}</td>`).join('')}</tr>`).join('')}</table><h3>Total: ${$('#rh').textContent} — ${$('#rv').textContent}</h3>`;
+ $('#print').innerHTML=`<h2>Horas trabalhadas</h2><p>${br($('#from').value)} a ${br($('#to').value)}</p><table><tr>${H.map(h=>`<th>${h}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map((c,i)=>`<td>${i==4?dur(c*36e5):i==5||i==6?money(c):esc(c)}</td>`).join('')}</tr>`).join('')}</table><h3>Dias trabalhados: ${$('#rd').textContent}<br>Total de horas: ${$('#rh').textContent}<br>Valor bruto recebido: ${$('#rv').textContent}<br>Média por hora: ${$('#ra').textContent}</h3>`;
  window.Android?Android.print():print()};
 const CRC=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^c>>>1:c>>>1;t[n]=c>>>0}return b=>{let c=~0;for(const x of b)c=t[(c^x)&255]^c>>>8;return ~c>>>0}})();
 function zip(files){const te=new TextEncoder(),out=[],cen=[];let off=0;
@@ -168,7 +183,7 @@ function zip(files){const te=new TextEncoder(),out=[],cen=[];let off=0;
  const u=new Uint8Array(off+cl+22);let i=0;for(const x of all){u.set(x,i);i+=x.length}return u}
 function makeXlsx(){
  const x=s=>esc(String(s).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,''));
- const r=rows(),all=[H,...r,['TOTAL','','','',r.reduce((a,v)=>a+v[4],0),'',r.reduce((a,v)=>a+v[6],0),'']];
+ const r=rows(),all=[H,...r,['TOTAL','','','',r.reduce((a,v)=>a+v[4],0),'',r.reduce((a,v)=>a+v[6],0),'',''],['Dias trabalhados',ndays(filtered())],['Média por hora',media(filtered())]];
  const sd=all.map(row=>'<row>'+row.map(c=>typeof c=='number'?`<c><v>${Math.round(c*100)/100}</v></c>`:`<c t="inlineStr"><is><t>${x(c)}</t></is></c>`).join('')+'</row>').join('');
  const N='http://schemas.openxmlformats.org/',X='<?xml version="1.0" encoding="UTF-8"?>';
  return zip([
@@ -176,7 +191,7 @@ function makeXlsx(){
  ['_rels/.rels',X+`<Relationships xmlns="${N}package/2006/relationships"><Relationship Id="rId1" Type="${N}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
  ['xl/workbook.xml',X+`<workbook xmlns="${N}spreadsheetml/2006/main" xmlns:r="${N}officeDocument/2006/relationships"><sheets><sheet name="Horas" sheetId="1" r:id="rId1"/></sheets></workbook>`],
  ['xl/_rels/workbook.xml.rels',X+`<Relationships xmlns="${N}package/2006/relationships"><Relationship Id="rId1" Type="${N}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
- ['xl/worksheets/sheet1.xml',X+`<worksheet xmlns="${N}spreadsheetml/2006/main"><cols><col min="1" max="8" width="19" customWidth="1"/></cols><sheetData>${sd}</sheetData></worksheet>`]])}
+ ['xl/worksheets/sheet1.xml',X+`<worksheet xmlns="${N}spreadsheetml/2006/main"><cols><col min="1" max="9" width="19" customWidth="1"/></cols><sheetData>${sd}</sheetData></worksheet>`]])}
 $('#xlsx').onclick=()=>{
  if(!filtered().length)return alert('Não há registros no período.');
  const u=makeXlsx(),name='horas_'+$('#from').value+'_a_'+$('#to').value+'.xlsx';
